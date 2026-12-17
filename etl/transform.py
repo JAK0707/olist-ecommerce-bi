@@ -147,7 +147,8 @@ def build_fact_orders(orders, items, payments, reviews):
     # --- reviews: some orders have several; keep the most recent answer
     rv = reviews.copy()
     rv["review_answer_timestamp"] = pd.to_datetime(rv["review_answer_timestamp"], errors="coerce")
-    rv = (rv.sort_values(["order_id", "review_answer_timestamp"])
+    # NaT sorts first so that, with keep="last", an answered review always beats an unanswered one
+    rv = (rv.sort_values(["order_id", "review_answer_timestamp"], na_position="first")
             .drop_duplicates("order_id", keep="last"))
     rv["has_review_comment"] = rv["review_comment_message"].notna()
     rv = rv[["order_id", "review_score", "has_review_comment"]]

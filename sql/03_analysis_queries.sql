@@ -13,7 +13,8 @@ SELECT
     ROUND(AVG(order_value), 2)                                AS avg_order_value_brl,
     ROUND(AVG(review_score), 2)                               AS avg_review_score,
     ROUND(100.0 * (1 - AVG(late_flag)), 1)                    AS on_time_delivery_pct,
-    ROUND(AVG(delivery_days), 1)                              AS avg_delivery_days
+    ROUND(AVG(delivery_days), 1)                              AS avg_delivery_days,
+    PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY delay_days)   AS median_delay_days  -- negative = early
 FROM mart.v_orders
 WHERE is_valid_order = 1;
 
@@ -23,11 +24,11 @@ FROM mart.v_monthly_kpis
 WHERE NOT is_low_volume_month
 ORDER BY year_month;
 
--- @Q03 | Which 10 categories drive the most revenue, and what share do they hold?
-SELECT revenue_rank, category, orders, revenue, revenue_share_pct,
-       ROUND(SUM(revenue_share_pct) OVER (ORDER BY revenue_rank), 1) AS cumulative_share_pct
+-- @Q03 | Which 10 categories drive the most item revenue, and what share do they hold?
+SELECT item_revenue_rank, category, orders, item_revenue, item_revenue_share_pct,
+       ROUND(SUM(item_revenue_share_pct) OVER (ORDER BY item_revenue_rank), 1) AS cumulative_item_revenue_share_pct
 FROM mart.v_category_performance
-ORDER BY revenue_rank
+ORDER BY item_revenue_rank
 LIMIT 10;
 
 -- @Q04 | Where are customers concentrated, by state?
@@ -37,11 +38,11 @@ FROM mart.v_state_summary
 ORDER BY orders DESC
 LIMIT 10;
 
--- @Q05 | Which states get the slowest and latest deliveries?
-SELECT customer_state, orders, avg_delivery_days, late_pct, avg_review, freight_to_price_pct
+-- @Q05 | Which states get the most late deliveries?
+SELECT customer_state, orders, late_pct, avg_delivery_days, avg_review, freight_to_price_pct
 FROM mart.v_state_summary
 WHERE orders >= 100
-ORDER BY avg_delivery_days DESC
+ORDER BY late_pct DESC
 LIMIT 10;
 
 -- @Q06 | How much does a late delivery hurt the review score?
@@ -79,49 +80,55 @@ SELECT
     ROUND(SUM(monetary), 0)                              AS revenue,
     ROUND(100.0 * SUM(monetary) / SUM(SUM(monetary)) OVER (), 1) AS pct_revenue,
     ROUND(AVG(recency_days), 0)                          AS avg_recency_days,
-    ROUND(AVG(frequency), 2)                             AS avg_orders
+    ROUND(AVG(frequency), 2)                             AS avg_purchase_days
 FROM mart.v_customer_rfm
 GROUP BY segment
 ORDER BY revenue DESC;
 
--- @Q09 | What share of customers ever come back for a second order?
+-- @Q09 | What share of customers come back to buy on a different day?
+-- Repeat = valid orders on >= 2 different purchase dates (frequency counts purchase days)
 SELECT
     COUNT(*)                                                           AS customers,
     SUM(CASE WHEN frequency > 1 THEN 1 ELSE 0 END)                     AS repeat_customers,
     ROUND(100.0 * AVG(CASE WHEN frequency > 1 THEN 1 ELSE 0 END), 2)   AS repeat_rate_pct,
-    ROUND(100.0 * SUM(CASE WHEN frequency > 1 THEN monetary END) / SUM(monetary), 1) AS repeat_revenue_pct
+    ROUND(100.0 * SUM(CASE WHEN frequency > 1 THEN monetary END) / SUM(monetary), 1) AS repeat_revenue_pct,
+    SUM(CASE WHEN order_count > 1 THEN 1 ELSE 0 END)                   AS multi_order_customers,
+    SUM(CASE WHEN order_count > 1 AND frequency = 1 THEN 1 ELSE 0 END) AS same_day_only_customers,
+    ROUND(100.0 * SUM(CASE WHEN order_count > 1 AND frequency = 1 THEN 1 ELSE 0 END)
+          / NULLIF(SUM(CASE WHEN order_count > 1 THEN 1 ELSE 0 END), 0), 1) AS split_basket_pct
 FROM mart.v_customer_rfm;
 
 -- @Q10 | How well do monthly cohorts retain in months 1-3?
 SELECT
     cohort_month,
     MAX(cohort_size)                                              AS cohort_size,
-    MAX(CASE WHEN month_number = 1 THEN retention_pct END)        AS m1_pct,
-    MAX(CASE WHEN month_number = 2 THEN retention_pct END)        AS m2_pct,
-    MAX(CASE WHEN month_number = 3 THEN retention_pct END)        AS m3_pct
+    -- blank = month not fully covered by the data (is_complete = FALSE or beyond data end)
+    MAX(CASE WHEN month_number = 1 AND is_complete THEN retention_pct END) AS m1_pct,
+    MAX(CASE WHEN month_number = 2 AND is_complete THEN retention_pct END) AS m2_pct,
+    MAX(CASE WHEN month_number = 3 AND is_complete THEN retention_pct END) AS m3_pct
 FROM mart.v_cohort_retention
 GROUP BY cohort_month
 HAVING MAX(cohort_size) >= 100
 ORDER BY cohort_month;
 
 -- @Q11 | Who are the top 10 sellers, and how good is their service?
-SELECT revenue_rank, LEFT(seller_id, 8) AS seller, seller_state,
-       orders, revenue, avg_review, late_pct
+SELECT item_revenue_rank, LEFT(seller_id, 8) AS seller, seller_state,
+       orders, item_revenue, avg_review, late_pct
 FROM mart.v_seller_performance
 WHERE orders >= 20
-ORDER BY revenue_rank
+ORDER BY item_revenue_rank
 LIMIT 10;
 
--- @Q12 | How concentrated is revenue among sellers (Pareto check)?
+-- @Q12 | How concentrated is item revenue among sellers (Pareto check)?
 WITH t AS (
-    SELECT revenue, NTILE(5) OVER (ORDER BY revenue DESC) AS quintile
+    SELECT item_revenue, NTILE(5) OVER (ORDER BY item_revenue DESC) AS quintile
     FROM mart.v_seller_performance
 )
 SELECT
     quintile                                                  AS seller_quintile,   -- 1 = top 20%
     COUNT(*)                                                  AS sellers,
-    ROUND(SUM(revenue), 0)                                    AS revenue,
-    ROUND(100.0 * SUM(revenue) / SUM(SUM(revenue)) OVER (), 1) AS revenue_share_pct
+    ROUND(SUM(item_revenue), 0)                               AS item_revenue,
+    ROUND(100.0 * SUM(item_revenue) / SUM(SUM(item_revenue)) OVER (), 1) AS item_revenue_share_pct
 FROM t
 GROUP BY quintile
 ORDER BY quintile;

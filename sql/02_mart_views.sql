@@ -5,6 +5,9 @@
 --   * Revenue      = order_value (item prices + freight) of valid orders
 --   * Late         = delivered to customer after the estimated date
 --   * Customer     = customer_unique_id (customer_id changes every order)
+--   * Repeat       = valid orders on >= 2 different purchase dates
+--                    (several orders on the same day are one split basket)
+--   * Item revenue = item prices only, no freight (seller & category views)
 -- =====================================================================
 DROP SCHEMA IF EXISTS mart CASCADE;
 CREATE SCHEMA mart;
@@ -124,7 +127,9 @@ cust AS (
         MODE() WITHIN GROUP (ORDER BY state)  AS customer_state,
         MIN(purchase_ts)::DATE                AS first_order_date,
         MAX(purchase_ts)::DATE                AS last_order_date,
-        COUNT(DISTINCT order_id)              AS frequency,
+        COUNT(DISTINCT order_id)              AS order_count,
+        -- Purchase days, not orders: same-day orders are one split basket, not a return visit
+        COUNT(DISTINCT purchase_ts::DATE)     AS frequency,
         ROUND(SUM(order_value), 2)            AS monetary
     FROM valid
     GROUP BY customer_unique_id
@@ -169,18 +174,34 @@ activity AS (
     SELECT DISTINCT customer_unique_id, DATE_TRUNC('month', purchase_ts)::DATE AS activity_month
     FROM valid
 ),
-sizes AS (SELECT cohort_month, COUNT(*) AS cohort_size FROM firsts GROUP BY cohort_month)
+sizes AS (SELECT cohort_month, COUNT(*) AS cohort_size FROM firsts GROUP BY cohort_month),
+data_end AS (SELECT MAX(purchase_ts)::DATE AS last_date FROM valid),
+active AS (
+    SELECT fi.cohort_month, a.activity_month, COUNT(*) AS active_customers
+    FROM activity a
+    JOIN firsts fi USING (customer_unique_id)
+    GROUP BY fi.cohort_month, a.activity_month
+),
+grid AS (   -- every cohort x every month up to the data end, so months with no buyers show 0
+    SELECT s.cohort_month, s.cohort_size, gs::DATE AS activity_month
+    FROM sizes s
+    CROSS JOIN data_end de
+    CROSS JOIN LATERAL generate_series(s.cohort_month::TIMESTAMP,
+                                       DATE_TRUNC('month', de.last_date::TIMESTAMP),
+                                       INTERVAL '1 month') gs
+)
 SELECT
-    TO_CHAR(fi.cohort_month, 'YYYY-MM')                                   AS cohort_month,
-    ((EXTRACT(YEAR  FROM a.activity_month) - EXTRACT(YEAR  FROM fi.cohort_month)) * 12
-     + EXTRACT(MONTH FROM a.activity_month) - EXTRACT(MONTH FROM fi.cohort_month))::INT AS month_number,
-    s.cohort_size,
-    COUNT(*)                                                              AS active_customers,
-    ROUND(100.0 * COUNT(*) / s.cohort_size, 2)                            AS retention_pct
-FROM activity a
-JOIN firsts fi USING (customer_unique_id)
-JOIN sizes  s  ON s.cohort_month = fi.cohort_month
-GROUP BY fi.cohort_month, a.activity_month, s.cohort_size;
+    TO_CHAR(g.cohort_month, 'YYYY-MM')                                    AS cohort_month,
+    ((EXTRACT(YEAR  FROM g.activity_month) - EXTRACT(YEAR  FROM g.cohort_month)) * 12
+     + EXTRACT(MONTH FROM g.activity_month) - EXTRACT(MONTH FROM g.cohort_month))::INT AS month_number,
+    g.cohort_size,
+    COALESCE(ac.active_customers, 0)                                      AS active_customers,
+    ROUND(100.0 * COALESCE(ac.active_customers, 0) / g.cohort_size, 2)    AS retention_pct,
+    -- FALSE for a month the data does not fully cover (the data ends in early Sept 2018)
+    (g.activity_month + INTERVAL '1 month' - INTERVAL '1 day')::DATE <= de.last_date AS is_complete
+FROM grid g
+CROSS JOIN data_end de
+LEFT JOIN active ac ON ac.cohort_month = g.cohort_month AND ac.activity_month = g.activity_month;
 
 -- ------------------------------------------------ seller performance
 CREATE VIEW mart.v_seller_performance AS
@@ -209,13 +230,13 @@ SELECT
     s.city                                   AS seller_city,
     so.orders,
     si.items,
-    ROUND(si.revenue, 2)                     AS revenue,
+    ROUND(si.revenue, 2)                     AS item_revenue,     -- item prices, no freight
     ROUND(si.freight, 2)                     AS freight,
     ROUND(so.avg_review, 2)                  AS avg_review,
     ROUND(100 * so.late_rate, 1)             AS late_pct,
-    RANK() OVER (ORDER BY si.revenue DESC)   AS revenue_rank,
+    RANK() OVER (ORDER BY si.revenue DESC)   AS item_revenue_rank,
     ROUND(100.0 * SUM(si.revenue) OVER (ORDER BY si.revenue DESC, s.seller_id ROWS UNBOUNDED PRECEDING)
-                / SUM(si.revenue) OVER (), 2) AS cumulative_revenue_pct
+                / SUM(si.revenue) OVER (), 2) AS cumulative_item_revenue_pct
 FROM seller_items si
 JOIN seller_orders so USING (seller_id)
 JOIN dw.dim_seller s  USING (seller_id);
@@ -247,13 +268,13 @@ SELECT
     ci.category,
     co.orders,
     ci.items,
-    ROUND(ci.revenue, 2)                                       AS revenue,
-    ROUND(100.0 * ci.revenue / SUM(ci.revenue) OVER (), 2)     AS revenue_share_pct,
+    ROUND(ci.revenue, 2)                                       AS item_revenue,   -- item prices, no freight
+    ROUND(100.0 * ci.revenue / SUM(ci.revenue) OVER (), 2)     AS item_revenue_share_pct,
     ROUND(ci.avg_price, 2)                                     AS avg_item_price,
     ROUND(100.0 * ci.freight / NULLIF(ci.revenue, 0), 1)       AS freight_to_price_pct,
     ROUND(co.avg_review, 2)                                    AS avg_review,
     ROUND(100 * co.late_rate, 1)                               AS late_pct,
-    RANK() OVER (ORDER BY ci.revenue DESC)                     AS revenue_rank
+    RANK() OVER (ORDER BY ci.revenue DESC)                     AS item_revenue_rank
 FROM cat_items ci
 JOIN cat_orders co USING (category);
 

@@ -162,17 +162,22 @@ Then follow [`tableau/DASHBOARD_GUIDE.md`](tableau/DASHBOARD_GUIDE.md) to build 
 
 ## 7. Data quality issues found and how they were handled
 
-| Issue in raw data | Handling |
+Counts come from [`docs/data_quality_report.md`](docs/data_quality_report.md), generated on every run.
+
+| Issue found in raw data | Handling |
 |---|---|
-| `customer_id` is new for every order | Used `customer_unique_id` for all customer metrics (RFM, retention, repeat rate) |
-| Some orders have multiple reviews | Kept the most recent answered review per order |
+| One `customer_id` per order: 99,441 ids for 96,096 real customers (`customer_unique_id`) | Used `customer_unique_id` for all customer metrics (RFM, retention, repeat rate) |
+| 261,831 fully duplicated geolocation rows (~1M rows, ~53 per zip prefix, some outside Brazil) | Filtered to Brazil's bounding box, averaged to one point per zip prefix |
+| 547 orders with more than one review; 814 `review_id` values reused across orders | Kept the most recent answered review per order; `review_id` is not used as a key |
+| 610 products with no category; 2 categories with no English name | `unknown` / fallback to the Portuguese name |
+| 775 orders with no items (almost all canceled or unavailable) | Kept in `fact_orders` with zero value; excluded from revenue KPIs by status |
+| 249 orders where payments differ from items + freight by > R$1, likely instalment interest | Revenue uses items + freight; `payment_value` kept as a separate column |
 | Orders paid with multiple methods (e.g. card + voucher) | Summed payments; primary method = the one that paid the most |
-| Delivery timestamp earlier than purchase | Treated as invalid, set to NULL |
-| Products with no category / categories with no English name | `unknown` / fallback to Portuguese name |
-| ~1M geolocation rows, many per zip, some outside Brazil | Filtered to Brazil's bounding box, averaged to one point per zip prefix |
 | Zip codes lose leading zeros | Read as text and zero-padded to 5 digits |
 | Canceled / unavailable orders | Kept in the warehouse, excluded from revenue KPIs |
 | Very small first and last months | Flagged `is_low_volume_month`; excluded from MoM growth |
+
+**Defensive rule (0 cases found):** a delivery timestamp earlier than the purchase would be treated as invalid and set to NULL. The check runs on every load, but the Kaggle data has no such rows.
 
 Every load ends with a **row-count reconciliation** between pandas and the database, and the schema enforces primary keys, foreign keys and a review-score check constraint.
 
@@ -181,12 +186,13 @@ Every load ends with a **row-count reconciliation** between pandas and the datab
 | KPI | Definition |
 |---|---|
 | Revenue | Σ (item price + freight) of valid orders (status not canceled/unavailable) |
+| Item revenue | Σ item price of valid orders, excluding freight. Used for category and seller rankings (`item_revenue` columns) |
 | AOV | Revenue ÷ valid orders |
 | On-time delivery % | Delivered orders where delivery date ≤ estimated date |
 | Delivery days | Purchase timestamp → delivered-to-customer timestamp |
-| Repeat rate | Customers (unique id) with ≥ 2 valid orders ÷ all customers |
-| RFM | Recency & Monetary = quintiles (`NTILE(5)`); Frequency = fixed bands (1 / 2 / 3+) because most customers buy once |
-| Cohort retention | % of a first-purchase-month cohort active again in month *n* |
+| Repeat rate | Customers (unique id) with valid orders on ≥ 2 different purchase dates ÷ all customers. **Note:** 28% of apparent repeat customers (customers with 2+ orders) placed all their orders on the same day: split baskets, not return visits, so they are not counted |
+| RFM | Recency & Monetary = quintiles (`NTILE(5)`); Frequency = distinct purchase dates in fixed bands (1 / 2 / 3+) because most customers buy once |
+| Cohort retention | % of a first-purchase-month cohort active again in month *n*. Months with no returning customers show 0; `is_complete = false` marks months the data does not fully cover (it ends in early Sept 2018) |
 
 ## 9. Dashboards
 
@@ -200,10 +206,10 @@ _[Add screenshots to `docs/` and embed them here]_
 
 Based on 98,207 valid orders from 94,990 customers (R$ 15.7M revenue, Sep 2016 – Sep 2018). Full list in [`docs/key_findings.md`](docs/key_findings.md).
 
-1. **Revenue grew 140.4% year over year** (Jan–Aug 2018 vs Jan–Aug 2017). Most of that growth happened in 2017: monthly revenue was roughly flat at R$ 1.0–1.15M through 2018.
+1. **Growth has plateaued.** Revenue scaled roughly **8x** during 2017 (from R$ 137k in Jan 2017 to an average of R$ 1.07M per month in 2018), then held at about **R$ 0.98–1.16M per month** through Aug 2018. Growth now has to come from retention and conversion, not acquisition alone.
 2. **Late deliveries cost about 2 review stars.** Late orders average **2.27★** against **4.29★** for on-time orders, and **62.4%** of late orders get a 1–2★ review compared with **9.3%** of on-time ones.
-3. **Almost nobody comes back.** Only **3.04%** of customers placed a second order, and repeat buyers bring **5.7%** of revenue. Retention is the biggest untapped lever.
-4. **Revenue is concentrated in a few sellers.** The top 20% of sellers generate **82.6%** of revenue.
+3. **Almost nobody comes back.** Only **2.17%** of customers returned to buy on a different day, and repeat buyers bring **4.2%** of revenue. Retention is the biggest untapped lever.
+4. **Item revenue is concentrated in a few sellers.** The top 20% of sellers generate **82.6%** of item revenue (prices, excluding freight).
 
 ## 11. What I would do next
 

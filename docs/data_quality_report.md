@@ -1,6 +1,6 @@
 # Data Quality Report
 
-_Generated 2026-12-17 19:16 by `etl/data_quality.py`._
+_Generated 2026-12-17 19:29 by `etl/data_quality.py`._
 
 ## Business-rule checks
 
