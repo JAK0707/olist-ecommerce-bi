@@ -1,0 +1,75 @@
+// Paste into https://dbdiagram.io to draw the star schema diagram
+
+Table dw.dim_date {
+  date_key int [pk, note: 'YYYYMMDD']
+  full_date date
+  year smallint
+  quarter smallint
+  month smallint
+  year_month char(7)
+  day_of_week smallint
+  is_weekend boolean
+}
+
+Table dw.dim_customer {
+  customer_id varchar(32) [pk, note: 'new id per order']
+  customer_unique_id varchar(32) [note: 'the real customer']
+  zip_code_prefix char(5)
+  city text
+  state char(2)
+  latitude numeric
+  longitude numeric
+}
+
+Table dw.dim_seller {
+  seller_id varchar(32) [pk]
+  zip_code_prefix char(5)
+  city text
+  state char(2)
+  latitude numeric
+  longitude numeric
+}
+
+Table dw.dim_product {
+  product_id varchar(32) [pk]
+  category text
+  category_pt text
+  weight_g numeric
+  volume_cm3 numeric
+  photos_qty smallint
+}
+
+Table dw.fact_orders {
+  order_id varchar(32) [pk]
+  customer_id varchar(32) [ref: > dw.dim_customer.customer_id]
+  date_key int [ref: > dw.dim_date.date_key]
+  order_status varchar(20)
+  purchase_ts timestamp
+  delivered_customer_ts timestamp
+  estimated_delivery_date date
+  item_count int
+  items_value numeric
+  freight_value numeric
+  order_value numeric
+  payment_value numeric
+  payment_type varchar(20)
+  payment_installments smallint
+  delivery_days numeric
+  delay_days int
+  is_late boolean
+  review_score smallint
+}
+
+Table dw.fact_order_items {
+  order_id varchar(32) [ref: > dw.fact_orders.order_id]
+  order_item_id smallint
+  product_id varchar(32) [ref: > dw.dim_product.product_id]
+  seller_id varchar(32) [ref: > dw.dim_seller.seller_id]
+  customer_id varchar(32) [ref: > dw.dim_customer.customer_id]
+  date_key int [ref: > dw.dim_date.date_key]
+  price numeric
+  freight_value numeric
+  indexes {
+    (order_id, order_item_id) [pk]
+  }
+}

@@ -1,0 +1,19 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: olist_dw
+    environment:
+      POSTGRES_USER: ${PG_USER:-olist}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-olist}
+      POSTGRES_DB: ${PG_DB:-olist_dw}
+    ports:
+      - "${PG_PORT:-5432}:5432"
+    volumes:
+      - olist_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER:-olist} -d ${PG_DB:-olist_dw}"]
+      interval: 5s
+      retries: 10
+
+volumes:
+  olist_pgdata:
